@@ -11,9 +11,20 @@
 #include "lidar_adapter/livox_pointcloud2.h"
 #include "lidar_adapter/unitree_lidar.h"
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <mutex>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 namespace small_point_lio {
+
+    struct TransformCache {
+        std::mutex mutex;
+        bool has_transform{false};
+        // Estimator outputs IMU pose (T_WI); world W is the IMU frame at init.
+        tf2::Transform base_to_imu;// T_B_I
+        tf2::Transform imu_to_base;// T_I_B
+        Eigen::Matrix3f base_to_imu_R = Eigen::Matrix3f::Identity();
+        Eigen::Vector3f base_to_imu_T = Eigen::Vector3f::Zero();
+    };
 
     SmallPointLioNode::SmallPointLioNode(const rclcpp::NodeOptions &options)
         : Node("small_point_lio", options) {
@@ -49,7 +60,51 @@ namespace small_point_lio {
                         RCLCPP_INFO(rclcpp::get_logger("small_point_lio"), "save pcd success");
                     }).detach();
                 });
-        small_point_lio->set_odometry_callback([this, lidar_frame](const common::Odometry &odometry) {
+        // Lidar -> IMU extrinsic (p_I = R * p_L + T), already declared by Parameters.
+        const std::vector<double> extrinsic_T = get_parameter("extrinsic_T").as_double_array();
+        const std::vector<double> extrinsic_R = get_parameter("extrinsic_R").as_double_array();
+        tf2::Transform imu_to_lidar;// T_I_L
+        imu_to_lidar.setBasis(tf2::Matrix3x3(
+                extrinsic_R[0], extrinsic_R[1], extrinsic_R[2],
+                extrinsic_R[3], extrinsic_R[4], extrinsic_R[5],
+                extrinsic_R[6], extrinsic_R[7], extrinsic_R[8]));
+        imu_to_lidar.setOrigin(tf2::Vector3(extrinsic_T[0], extrinsic_T[1], extrinsic_T[2]));
+
+        auto transform_cache = std::make_shared<TransformCache>();
+        auto init_transform_cache = [this, lidar_frame, transform_cache, imu_to_lidar](const builtin_interfaces::msg::Time &time_msg) {
+            std::lock_guard<std::mutex> lock(transform_cache->mutex);
+            if (transform_cache->has_transform) {
+                return true;
+            }
+            try {
+                // lookupTransform(target=lidar, source=base) gives T_L_B
+                auto lidar_to_base_msg = tf_buffer->lookupTransform(lidar_frame, "base_footprint", time_msg);
+                tf2::Transform lidar_to_base;
+                tf2::fromMsg(lidar_to_base_msg.transform, lidar_to_base);
+                // T_B_I = T_B_L * T_L_I
+                transform_cache->base_to_imu = lidar_to_base.inverse() * imu_to_lidar.inverse();
+                transform_cache->imu_to_base = transform_cache->base_to_imu.inverse();
+                const tf2::Quaternion q = transform_cache->base_to_imu.getRotation();
+                transform_cache->base_to_imu_R = Eigen::Quaternionf(
+                        static_cast<float>(q.getW()),
+                        static_cast<float>(q.getX()),
+                        static_cast<float>(q.getY()),
+                        static_cast<float>(q.getZ()))
+                        .toRotationMatrix();
+                const tf2::Vector3 &t = transform_cache->base_to_imu.getOrigin();
+                transform_cache->base_to_imu_T << static_cast<float>(t.getX()),
+                        static_cast<float>(t.getY()),
+                        static_cast<float>(t.getZ());
+                transform_cache->has_transform = true;
+                RCLCPP_INFO(rclcpp::get_logger("small_point_lio"), "cached base_footprint <-> %s transform", lidar_frame.c_str());
+                return true;
+            } catch (tf2::TransformException &ex) {
+                RCLCPP_ERROR(rclcpp::get_logger("small_point_lio"), "Failed to lookup transform from base_footprint to %s: %s", lidar_frame.c_str(), ex.what());
+                return false;
+            }
+        };
+
+        small_point_lio->set_odometry_callback([this, lidar_frame, transform_cache, init_transform_cache](const common::Odometry &odometry) {
             last_odometry = odometry;
 
             builtin_interfaces::msg::Time time_msg;
@@ -59,26 +114,33 @@ namespace small_point_lio {
             geometry_msgs::msg::TransformStamped transform_stamped;
             transform_stamped.header.stamp = time_msg;
             transform_stamped.header.frame_id = "odom";
-            transform_stamped.child_frame_id = "base_link";
-            geometry_msgs::msg::TransformStamped base_link_to_lidar_frame_transform;
-            try {
-                base_link_to_lidar_frame_transform = tf_buffer->lookupTransform(lidar_frame, "base_link", time_msg);
-            } catch (tf2::TransformException &ex) {
-                RCLCPP_ERROR(rclcpp::get_logger("small_point_lio"), "Failed to lookup transform from base_link to %s: %s", lidar_frame.c_str(), ex.what());
+            transform_stamped.child_frame_id = "base_footprint";
+
+
+            if (!init_transform_cache(time_msg)) {
                 return;
             }
-            tf2::Transform tf_lidar_odom_to_lidar_frame;
-            tf_lidar_odom_to_lidar_frame.setOrigin(tf2::Vector3(odometry.position.x(), odometry.position.y(), odometry.position.z()));
-            tf_lidar_odom_to_lidar_frame.setRotation(tf2::Quaternion(odometry.orientation.x(), odometry.orientation.y(), odometry.orientation.z(), odometry.orientation.w()));
-            tf2::Transform tf_base_link_to_lidar_frame;
-            tf2::fromMsg(base_link_to_lidar_frame_transform.transform, tf_base_link_to_lidar_frame);
-            tf2::Transform tf_odom_to_base_link = tf_base_link_to_lidar_frame.inverse() * tf_lidar_odom_to_lidar_frame * tf_base_link_to_lidar_frame;
-            transform_stamped.transform = tf2::toMsg(tf_odom_to_base_link);
+
+            // Estimator pose is T_WI (IMU in world frame W = IMU frame at init)
+            tf2::Transform world_to_imu;
+            world_to_imu.setOrigin(tf2::Vector3(odometry.position.x(), odometry.position.y(), odometry.position.z()));
+            world_to_imu.setRotation(tf2::Quaternion(odometry.orientation.x(), odometry.orientation.y(), odometry.orientation.z(), odometry.orientation.w()));
+            tf2::Transform base_to_imu;
+            tf2::Transform imu_to_base;
+            {
+                std::lock_guard<std::mutex> lock(transform_cache->mutex);
+                base_to_imu = transform_cache->base_to_imu;
+                imu_to_base = transform_cache->imu_to_base;
+            }
+            // T_odom_base = T_B_I * T_WI * T_I_B
+            const tf2::Transform odom_to_base = base_to_imu * world_to_imu * imu_to_base;
+            transform_stamped.transform = tf2::toMsg(odom_to_base);
 
             nav_msgs::msg::Odometry odometry_msg;
             odometry_msg.header.stamp = time_msg;
             odometry_msg.header.frame_id = "odom";
-            odometry_msg.child_frame_id = "base_link";
+            odometry_msg.child_frame_id = "base_footprint";
+
             odometry_msg.pose.pose.position.x = transform_stamped.transform.translation.x;
             odometry_msg.pose.pose.position.y = transform_stamped.transform.translation.y;
             odometry_msg.pose.pose.position.z = transform_stamped.transform.translation.z;
@@ -87,41 +149,43 @@ namespace small_point_lio {
             odometry_msg.pose.pose.orientation.z = transform_stamped.transform.rotation.z;
             odometry_msg.pose.pose.orientation.w = transform_stamped.transform.rotation.w;
 
-            // TODO it is lidar_odom->lidar_frame, we need to transform it to odom->base_link
-            // odometry_msg.twist.twist.linear.x = odometry.velocity.x();
-            // odometry_msg.twist.twist.linear.y = odometry.velocity.y();
-            // odometry_msg.twist.twist.linear.z = odometry.velocity.z();
-            // odometry_msg.twist.twist.angular.x = odometry.angular_velocity.x();
-            // odometry_msg.twist.twist.angular.y = odometry.angular_velocity.y();
-            // odometry_msg.twist.twist.angular.z = odometry.angular_velocity.z();
+            // Estimator velocity is expressed in world frame W, angular velocity in IMU body frame.
+            // Twist must be expressed in child frame (base_footprint).
+            const tf2::Vector3 linear_velocity_world(odometry.velocity.x(), odometry.velocity.y(), odometry.velocity.z());
+            const tf2::Vector3 angular_velocity_imu(odometry.angular_velocity.x(), odometry.angular_velocity.y(), odometry.angular_velocity.z());
+            const tf2::Vector3 linear_velocity_imu = world_to_imu.getBasis().transpose() * linear_velocity_world;
+            const tf2::Vector3 base_origin_in_imu = imu_to_base.getOrigin();
+            const tf2::Matrix3x3 &base_to_imu_rotation = base_to_imu.getBasis();
+            const tf2::Vector3 linear_velocity_base = base_to_imu_rotation * (linear_velocity_imu + angular_velocity_imu.cross(base_origin_in_imu));
+            const tf2::Vector3 angular_velocity_base = base_to_imu_rotation * angular_velocity_imu;
+            odometry_msg.twist.twist.linear.x = linear_velocity_base.x();
+            odometry_msg.twist.twist.linear.y = linear_velocity_base.y();
+            odometry_msg.twist.twist.linear.z = linear_velocity_base.z();
+            odometry_msg.twist.twist.angular.x = angular_velocity_base.x();
+            odometry_msg.twist.twist.angular.y = angular_velocity_base.y();
+            odometry_msg.twist.twist.angular.z = angular_velocity_base.z();
 
             tf_broadcaster->sendTransform(transform_stamped);
             odometry_publisher->publish(odometry_msg);
         });
-        small_point_lio->set_pointcloud_callback([this, save_pcd, lidar_frame](const std::vector<Eigen::Vector3f> &pointcloud) {
+        small_point_lio->set_pointcloud_callback([this, save_pcd, lidar_frame, transform_cache, init_transform_cache](const std::vector<Eigen::Vector3f> &pointcloud) {
             if (pointcloud_publisher->get_subscription_count() > 0) {
                 builtin_interfaces::msg::Time time_msg;
                 time_msg.sec = std::floor(last_odometry.timestamp);
                 time_msg.nanosec = static_cast<uint32_t>((last_odometry.timestamp - time_msg.sec) * 1e9);
 
-                geometry_msgs::msg::TransformStamped lidar_frame_to_base_link_transform;
-                try {
-                    lidar_frame_to_base_link_transform = tf_buffer->lookupTransform("base_link", lidar_frame, time_msg);
-                } catch (tf2::TransformException &ex) {
-                    RCLCPP_ERROR(rclcpp::get_logger("small_point_lio"), "Failed to lookup transform from %s to base_link: %s", lidar_frame.c_str(), ex.what());
+                if (!init_transform_cache(time_msg)) {
                     return;
                 }
-                Eigen::Vector3f lidar_frame_to_base_link_T;
-                lidar_frame_to_base_link_T << static_cast<float>(lidar_frame_to_base_link_transform.transform.translation.x),
-                        static_cast<float>(lidar_frame_to_base_link_transform.transform.translation.y),
-                        static_cast<float>(lidar_frame_to_base_link_transform.transform.translation.z);
-                Eigen::Matrix3f lidar_frame_to_base_link_R =
-                        Eigen::Quaternionf(
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.w),
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.x),
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.y),
-                                static_cast<float>(lidar_frame_to_base_link_transform.transform.rotation.z))
-                                .toRotationMatrix();
+                // Points are in world frame W (IMU at init): p_odom = R_BI * p_W + t_BI
+                Eigen::Vector3f base_to_imu_T;
+                Eigen::Matrix3f base_to_imu_R;
+                {
+                    std::lock_guard<std::mutex> lock(transform_cache->mutex);
+                    base_to_imu_T = transform_cache->base_to_imu_T;
+                    base_to_imu_R = transform_cache->base_to_imu_R;
+                }
+
                 sensor_msgs::msg::PointCloud2 msg;
                 msg.header.stamp = time_msg;
                 msg.header.frame_id = "odom";
@@ -156,7 +220,7 @@ namespace small_point_lio {
                 Eigen::Vector3f transformed_point;
                 auto pointer = reinterpret_cast<float *>(msg.data.data());
                 for (const auto &point: pointcloud) {
-                    transformed_point = lidar_frame_to_base_link_R * point + lidar_frame_to_base_link_T;
+                    transformed_point = base_to_imu_R * point + base_to_imu_T;
                     *pointer = transformed_point.x();
                     ++pointer;
                     *pointer = transformed_point.y();
