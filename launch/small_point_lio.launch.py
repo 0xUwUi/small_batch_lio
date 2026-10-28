@@ -6,14 +6,14 @@ from launch_ros.substitutions import FindPackageShare
 
 def generate_launch_description():
     small_point_lio_node = Node(
-        package="small_point_lio",
-        executable="small_point_lio_node",
-        name="small_point_lio",
+        package="small_batch_lio",
+        executable="small_batch_lio_node",
+        name="small_batch_lio",
         output="screen",
         parameters=[
             PathJoinSubstitution(
                 [
-                    FindPackageShare("small_point_lio"),
+                    FindPackageShare("small_batch_lio"),
                     "config",
                     "mid360.yaml",
                 ]

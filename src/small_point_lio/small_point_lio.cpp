@@ -1,6 +1,7 @@
 /**
  * This file is part of Small Point-LIO, an advanced Point-LIO algorithm implementation.
  * Copyright (C) 2025  Yingjie Huang
+ * Copyright (C) 2026  0xUwUi
  * Licensed under the MIT License. See License.txt in the project root for license information.
  */
 
@@ -98,6 +99,9 @@ namespace small_point_lio {
                 pointcloud_odom_frame.emplace_back((estimator.kf.x.rotation * dense_point_imu_frame + estimator.kf.x.position).cast<float>());
 
                 preprocess.dense_point_deque.pop_front();
+            } else if (point_lidar_frame.timestamp < imu_msg.timestamp && parameters.batch_dt > 0) {
+                // batch update
+                handle_point_batch(imu_msg.timestamp);
             } else if (point_lidar_frame.timestamp < imu_msg.timestamp) {
                 // point update
                 if (point_lidar_frame.timestamp < time_current) {
@@ -153,6 +157,48 @@ namespace small_point_lio {
                 }
                 pointcloud_odom_frame.clear();
             }
+        }
+    }
+
+    void SmallPointLio::handle_point_batch(double imu_timestamp) {
+        // 从队首收集一个批次：跨度小于 batch_dt，且不越过下一帧 IMU
+        auto &batch = estimator.batch_points_lidar_frame;
+        batch.clear();
+        while (!preprocess.point_deque.empty()) {
+            const common::Point &point = preprocess.point_deque.front();
+            if (point.timestamp >= imu_timestamp) {
+                break;
+            }
+            if (point.timestamp < time_current) {
+                preprocess.point_deque.pop_front();
+                continue;
+            }
+            if (!batch.empty() && point.timestamp - batch.front().timestamp >= parameters.batch_dt) {
+                break;
+            }
+            batch.push_back(point);
+            preprocess.point_deque.pop_front();
+        }
+        if (batch.empty()) {
+            return;
+        }
+        time_current = batch.back().timestamp;
+        estimator.batch_timestamp = time_current;
+
+        // predict
+        estimator.kf.predict_state(time_current);
+
+        // update
+        estimator.kf.update_batch();
+
+        // publish odometry
+        if (parameters.publish_odometry_without_downsample) {
+            publish_odometry(time_current);
+        }
+
+        // map incremental
+        for (const auto &point: batch) {
+            estimator.ivox->add_point(estimator.batch_point_odom_frame(estimator.kf.x, point));
         }
     }
 

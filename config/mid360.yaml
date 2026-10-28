@@ -1,4 +1,4 @@
-small_point_lio:
+small_batch_lio:
     ros__parameters:
         lidar_topic: /livox/lidar                  # 点云话题名
         imu_topic: /livox/imu                      # IMU话题名
@@ -45,6 +45,9 @@ small_point_lio:
         bg_cov: 0.0001                             # 角速度偏置的协方差
         plane_threshold: 0.1                       # 平面匹配阈值，越小表示越严格
         match_sqaured: 81.0                        # 当前点是否在平面上的阈值，越小表示越严格
+
+        # 批处理
+        batch_dt: 0.001                            # 批处理时间窗（秒），窗内的点合并做一次更新；<= 0 时退回逐点更新
 
         # 数据发布
         publish_odometry_without_downsample: false # 是否发布高频的里程计，需要注意的是这并不能提高里程计的实时性，反而会导致性能下降，建议通过增加点云发布频率来获得高频和高实时性的里程计

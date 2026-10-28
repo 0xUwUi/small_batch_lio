@@ -1,6 +1,7 @@
 /**
  * This file is part of Small Point-LIO, an advanced Point-LIO algorithm implementation.
  * Copyright (C) 2025  Yingjie Huang
+ * Copyright (C) 2026  0xUwUi
  * Licensed under the MIT License. See License.txt in the project root for license information.
  */
 
@@ -42,6 +43,8 @@ namespace small_point_lio {
         double ba_cov;
         double plane_threshold;
         double match_sqaured;
+
+        double batch_dt = 0.001;
 
         bool publish_odometry_without_downsample = false;
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(small_point_lio)
+project(small_batch_lio)
 
 ## use c++20
 set(CMAKE_CXX_STANDARD 20)

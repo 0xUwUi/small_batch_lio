@@ -1,6 +1,7 @@
 /**
  * This file is part of Small Point-LIO, an advanced Point-LIO algorithm implementation.
  * Copyright (C) 2025  Yingjie Huang
+ * Copyright (C) 2026  0xUwUi
  * Licensed under the MIT License. See License.txt in the project root for license information.
  */
 
@@ -43,6 +44,8 @@ namespace small_point_lio {
         void set_odometry_callback(const std::function<void(const common::Odometry &odometry)> &odometry_callback);
 
     private:
+        void handle_point_batch(double imu_timestamp);
+
         void publish_odometry(double timestamp);
     };
 

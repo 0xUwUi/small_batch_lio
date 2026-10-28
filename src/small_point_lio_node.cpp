@@ -27,7 +27,7 @@ namespace small_point_lio {
     };
 
     SmallPointLioNode::SmallPointLioNode(const rclcpp::NodeOptions &options)
-        : Node("small_point_lio", options) {
+        : Node("small_batch_lio", options) {
         std::string lidar_topic = declare_parameter<std::string>("lidar_topic");
         std::string imu_topic = declare_parameter<std::string>("imu_topic");
         std::string lidar_type = declare_parameter<std::string>("lidar_type");

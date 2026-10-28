@@ -1,6 +1,7 @@
 /**
  * This file is part of Small Point-LIO, an advanced Point-LIO algorithm implementation.
  * Copyright (C) 2025  Yingjie Huang
+ * Copyright (C) 2026  0xUwUi
  * Licensed under the MIT License. See License.txt in the project root for license information.
  */
 
@@ -60,6 +61,12 @@ namespace small_point_lio {
         state::value_type laser_point_cov;
     };
 
+    struct batch_measurement_result {
+        int effective_count = 0;
+        Eigen::Matrix<state::value_type, 12, 12> HTRH = Eigen::Matrix<state::value_type, 12, 12>::Zero();
+        Eigen::Matrix<state::value_type, 12, 1> HTRz = Eigen::Matrix<state::value_type, 12, 1>::Zero();
+    };
+
     struct imu_measurement_result {// NOLINT(cppcoreguidelines-pro-type-member-init)
         bool satu_check[6];
         Eigen::Matrix<state::value_type, 6, 1> z;
@@ -71,6 +78,7 @@ namespace small_point_lio {
     public:
         using measurement_model_point = std::function<void(const state &, point_measurement_result &)>;
         using measurement_model_imu = std::function<void(const state &, imu_measurement_result &)>;
+        using measurement_model_batch = std::function<void(const state &, batch_measurement_result &)>;
 
         state x;
         Eigen::Matrix<state::value_type, state::DIM, state::DIM> P;
@@ -80,13 +88,15 @@ namespace small_point_lio {
         double time_predict_cov_last = 0.0;
         measurement_model_point h_point;
         measurement_model_imu h_imu;
+        measurement_model_batch h_batch;
 
     public:
         eskf() = default;
 
-        inline void init(const measurement_model_point &h_point, const measurement_model_imu &h_imu) {
+        inline void init(const measurement_model_point &h_point, const measurement_model_imu &h_imu, const measurement_model_batch &h_batch) {
             this->h_point = h_point;
             this->h_imu = h_imu;
+            this->h_batch = h_batch;
         }
 
         inline void init_timestamp(double timestamp) {
@@ -134,6 +144,25 @@ namespace small_point_lio {
             Eigen::Matrix<state::value_type, state::DIM, 1> K = PHT / temp;
             x.plus(K * measurement_result.z);
             P = P - K * measurement_result.H * P.template block<12, state::DIM>(0, 0);
+            return true;
+        }
+
+        // 一个批次内 N 行点到平面残差堆叠后做一次 EKF 更新。H 只作用于前 12 维，
+        // 用 H^T (H P11 H^T + R)^-1 = (I + A P11)^-1 H^T R^-1（A = H^T R^-1 H）把 N×N 求逆化为 12×12。
+        inline bool update_batch() {
+            batch_measurement_result measurement_result;
+            h_batch(x, measurement_result);
+            if (measurement_result.effective_count <= 0) {
+                return false;
+            }
+            const Eigen::Matrix<state::value_type, state::DIM, 12> P_x12 = P.template block<state::DIM, 12>(0, 0);
+            const Eigen::Matrix<state::value_type, 12, 12> I_plus_AP = Eigen::Matrix<state::value_type, 12, 12>::Identity() + measurement_result.HTRH * P_x12.template topRows<12>();
+            Eigen::PartialPivLU<Eigen::Matrix<state::value_type, 12, 12>> lu(I_plus_AP);
+            const Eigen::Matrix<state::value_type, 12, 1> M_b = lu.solve(measurement_result.HTRz);
+            const Eigen::Matrix<state::value_type, 12, 12> M_A = lu.solve(measurement_result.HTRH);
+            x.plus(P_x12 * M_b);
+            P = P - P_x12 * M_A * P_x12.transpose();
+            P = static_cast<state::value_type>(0.5) * (P + P.transpose()).eval();
             return true;
         }
 

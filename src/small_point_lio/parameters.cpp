@@ -1,6 +1,7 @@
 /**
  * This file is part of Small Point-LIO, an advanced Point-LIO algorithm implementation.
  * Copyright (C) 2025  Yingjie Huang
+ * Copyright (C) 2026  0xUwUi
  * Licensed under the MIT License. See License.txt in the project root for license information.
  */
 
@@ -51,6 +52,9 @@ namespace small_point_lio {
         bg_cov = node.declare_parameter<double>("bg_cov");
         plane_threshold = node.declare_parameter<double>("plane_threshold");
         match_sqaured = node.declare_parameter<double>("match_sqaured");
+
+        // 批处理：batch_dt 秒内的点做一次批量更新，<= 0 时退回逐点更新
+        batch_dt = node.declare_parameter<double>("batch_dt", 0.001);
 
         // 数据发布
         publish_odometry_without_downsample = node.declare_parameter<bool>("publish_odometry_without_downsample");
