@@ -10,7 +10,7 @@
 #include "common/common.h"
 #include "eskf.h"
 #include "parameters.h"
-#include "small_ivox.h"
+#include "small_oct_vox.h"
 #include <pch.h>
 
 namespace small_point_lio {
@@ -21,7 +21,7 @@ namespace small_point_lio {
         Parameters *parameters = nullptr;
         eskf kf;
         // for h_point
-        std::shared_ptr<SmallIVox> ivox;
+        std::shared_ptr<SmallOctVox> ivox;
         Eigen::Matrix<state::value_type, 3, 1> Lidar_T_wrt_IMU;
         Eigen::Matrix<state::value_type, 3, 3> Lidar_R_wrt_IMU;
         Eigen::Vector3f point_lidar_frame;

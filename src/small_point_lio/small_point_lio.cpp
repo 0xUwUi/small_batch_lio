@@ -49,7 +49,7 @@ namespace small_point_lio {
                 (!parameters.fix_gravity_direction || preprocess.imu_deque.size() >= 200)) {
                 // init map
                 for (const auto &point: preprocess.point_deque) {
-                    estimator.ivox->add_point(point.position);
+                    (void) estimator.ivox->add_point(point.position);
                 }
                 // fix gravity direction
                 if (parameters.fix_gravity_direction) {
@@ -123,7 +123,7 @@ namespace small_point_lio {
                 }
 
                 // map incremental
-                estimator.ivox->add_point(estimator.point_odom_frame);
+                (void) estimator.ivox->add_point(estimator.point_odom_frame);
 
                 preprocess.point_deque.pop_front();
             } else {
@@ -198,7 +198,7 @@ namespace small_point_lio {
 
         // map incremental
         for (const auto &point: batch) {
-            estimator.ivox->add_point(estimator.batch_point_odom_frame(estimator.kf.x, point));
+            (void) estimator.ivox->add_point(estimator.batch_point_odom_frame(estimator.kf.x, point));
         }
     }
 
